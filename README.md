@@ -7,6 +7,18 @@ https://github.com/aabacada/CloudNav-abcd
 <details>
 <summary>更新日志</summary>
 
+### 2026.11.15 图标设置大改（4 个入口 + 多源抓取）
+
+- 添加/编辑链接时，图标不再只是一个「图标 URL」输入框：
+  - **自动抓取**：按顺序试 `自己 KV → faviconextractor → faviconsnap → Google s2`，每个源 2.5s 超时，能加载才用
+  - **内置图标**：复用分类那套 172 个 lucide 图标选择器，选完还能挑 12 种主题色，存成 `lucide:Bot#3b82f6`
+  - **上传图片**：本地图片自动裁成 64×64 存成 dataURL（内网服务没有 favicon 时的兜底）
+  - **首字母**：不设图标，用标题首字 + 按标题哈希取色（不再是灰块）
+  - 图标 URL 输入框收进「自定义」，默认不干扰
+- 新增 `components/LinkIcon.tsx`：统一渲染 `lucide:` / 图片 / 首字母三种情况，三个卡片位置共用
+- 修掉一个隐藏 bug：批量自动补 favicon 时会把**手动选的 lucide 图标覆盖掉**，现在遇到 `lucide:` 一律跳过
+- 测试：新增 `tests/icon-picker.e2e.mjs`（9 项断言），`npm run test:icon`
+
 ### 2026.11.09 记住上次打开的目录
 
 - 打开导航页时**回到上次停留的目录**（例如 CESI），而不是每次跳回「置顶网站」

@@ -27,6 +27,7 @@ import { CSS } from '@dnd-kit/utilities';
 import { LinkItem, Category, DEFAULT_CATEGORIES, INITIAL_LINKS, WebDavConfig, AIConfig, SearchMode, ExternalSearchSource, SearchConfig, SiteSettings, BackgroundSettings, DEFAULT_BACKGROUND, BING_BACKGROUND_URL } from './types';
 import { parseBookmarks } from './services/bookmarkParser';
 import Icon from './components/Icon';
+import LinkIcon from './components/LinkIcon';
 import LinkModal from './components/LinkModal';
 import AuthModal from './components/AuthModal';
 import CategoryManagerModal from './components/CategoryManagerModal';
@@ -495,7 +496,8 @@ function App() {
           if (domain.startsWith('http://') || domain.startsWith('https://')) {
             const urlObj = new URL(domain);
             domain = urlObj.hostname;
-            if (!link.icon || !link.icon.startsWith('data:')) {
+            // 手动选了内置图标（lucide:Name#color）就别再自动抓 favicon 覆盖它
+            if (!link.icon || (!link.icon.startsWith('data:') && !link.icon.startsWith('lucide:'))) {
               domainsToFetch.add(domain);
             }
           }
@@ -547,6 +549,9 @@ function App() {
                 return;
               }
 
+              if (linkToUpdate.icon && linkToUpdate.icon.startsWith('lucide:')) {
+                return; // 保留手动选的图标
+              }
               if (linkToUpdate.icon !== result.icon) {
                 linkToUpdate.icon = result.icon;
                 hasChanges = true;
@@ -2115,7 +2120,7 @@ function App() {
             <div className={`text-blue-600 dark:text-blue-400 flex items-center justify-center text-sm font-bold uppercase shrink-0 ${
               isDetailedView ? 'w-8 h-8 rounded-xl bg-gradient-to-br from-slate-50 to-slate-100 dark:from-slate-700 dark:to-slate-800' : 'w-8 h-8 rounded-lg bg-slate-50 dark:bg-slate-700'
             }`}>
-                {link.icon ? <img src={link.icon} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" className="w-5 h-5"/> : link.title.charAt(0)}
+                <LinkIcon icon={link.icon} title={link.title} size={20} />
             </div>
             
             {/* 标题 */}
@@ -2169,7 +2174,7 @@ function App() {
               <div className={`text-blue-600 dark:text-blue-400 flex items-center justify-center text-sm font-bold uppercase shrink-0 ${
                 isDetailedView ? 'w-8 h-8 rounded-xl bg-gradient-to-br from-slate-50 to-slate-100 dark:from-slate-700 dark:to-slate-800' : 'w-8 h-8 rounded-lg bg-slate-50 dark:bg-slate-700'
               }`}>
-                  {link.icon ? <img src={link.icon} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" className="w-5 h-5"/> : link.title.charAt(0)}
+                  <LinkIcon icon={link.icon} title={link.title} size={20} />
               </div>
               
               {/* 标题 */}
@@ -2203,7 +2208,7 @@ function App() {
               <div className={`text-blue-600 dark:text-blue-400 flex items-center justify-center text-sm font-bold uppercase shrink-0 ${
                 isDetailedView ? 'w-8 h-8 rounded-xl bg-gradient-to-br from-slate-50 to-slate-100 dark:from-slate-700 dark:to-slate-800' : 'w-8 h-8 rounded-lg bg-slate-50 dark:bg-slate-700'
               }`}>
-                  {link.icon ? <img src={link.icon} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" className="w-5 h-5"/> : link.title.charAt(0)}
+                  <LinkIcon icon={link.icon} title={link.title} size={20} />
               </div>
               
               {/* 标题 */}

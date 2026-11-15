@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { X, Sparkles, Loader2, Pin, Wand2, Trash2 } from 'lucide-react';
+import { X, Sparkles, Loader2, Pin, Wand2, Trash2, RefreshCw, Palette, Type, Upload } from 'lucide-react';
 import { LinkItem, Category, AIConfig } from '../types';
 import { generateLinkDescription, suggestCategory } from '../services/geminiService';
+import LinkIcon, { buildLucideIcon, isLucideIcon, parseLucideIcon, ICON_COLORS } from './LinkIcon';
+import IconSelector from './IconSelector';
 
 interface LinkModalProps {
   isOpen: boolean;
@@ -24,6 +26,10 @@ const LinkModal: React.FC<LinkModalProps> = ({ isOpen, onClose, onSave, onDelete
   const [isGenerating, setIsGenerating] = useState(false);
   const [isFetchingIcon, setIsFetchingIcon] = useState(false);
   const [autoFetchIcon, setAutoFetchIcon] = useState(true);
+  const [showIconPicker, setShowIconPicker] = useState(false);
+  const [iconColor, setIconColor] = useState(ICON_COLORS[0]);
+  const [iconHint, setIconHint] = useState('');
+  const [showIconUrl, setShowIconUrl] = useState(false);
   const [batchMode, setBatchMode] = useState(false);
   const [showSuccessMessage, setShowSuccessMessage] = useState(false);
   
@@ -195,69 +201,103 @@ const LinkModal: React.FC<LinkModalProps> = ({ isOpen, onClose, onSave, onDelete
     }
   };
 
+  /** 探一下这个地址能不能真的加载出图（2.5s 超时） */
+  const probeIcon = (src: string, timeout = 2500) =>
+    new Promise<boolean>((resolve) => {
+      const img = new Image();
+      const timer = setTimeout(() => { img.src = ''; resolve(false); }, timeout);
+      img.onload = () => { clearTimeout(timer); resolve((img.naturalWidth || 0) >= 8); };
+      img.onerror = () => { clearTimeout(timer); resolve(false); };
+      img.src = src;
+    });
+
+  /**
+   * 抓图标：先问自己 KV（最快最稳），再按顺序试三个公开源，谁能加载用谁。
+   * 抓不到不弹 alert（很烦），只给一行提示让人改用内置图标/首字母。
+   */
   const handleFetchIcon = async () => {
     if (!url) return;
-    
     setIsFetchingIcon(true);
+    setIconHint('');
     try {
-      // 提取域名
-      let domain = url;
-      // 如果URL没有协议前缀，添加https://作为默认协议
-      if (!url.startsWith('http://') && !url.startsWith('https://')) {
-        domain = 'https://' + url;
-      }
-      
-      if (domain.startsWith('http://') || domain.startsWith('https://')) {
-        const urlObj = new URL(domain);
-        domain = urlObj.hostname;
-      }
-      
-      // 先尝试从KV缓存获取图标
+      let domain = url.trim();
+      if (!/^https?:\/\//i.test(domain)) domain = `https://${domain}`;
+      domain = new URL(domain).hostname;
+
+      // 1) 自己 KV 里抓过的（data URL 直接可用）
       try {
-        const response = await fetch(`/api/storage?getConfig=favicon&domain=${encodeURIComponent(domain)}&fetch=true`);
-        if (response.ok) {
-          const data = await response.json();
-          if (data.cached && data.icon) {
-            setIcon(data.icon);
-            setIsFetchingIcon(false);
-            return;
-          }
+        const r = await fetch(`/api/storage?getConfig=favicon&domain=${encodeURIComponent(domain)}&fetch=true`);
+        if (r.ok) {
+          const d = await r.json();
+          if (d.cached && d.icon) { setIcon(d.icon); return; }
         }
-      } catch (error) {
-        console.log("Failed to fetch cached icon, will generate new one", error);
-      }
-      
-      // 如果缓存中没有，则生成新图标
-      const iconUrl = `https://www.faviconextractor.com/favicon/${domain}?larger=true`;
-      setIcon(iconUrl);
-      
-      // 将图标保存到KV缓存
-      try {
-        const authToken = localStorage.getItem('cloudnav_auth_token');
-        if (authToken) {
-          const authIssuedAt = localStorage.getItem('lastLoginTime');
-          await fetch('/api/storage', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-auth-password': authToken,
-              ...(authIssuedAt ? { 'x-auth-issued-at': authIssuedAt } : {})
-            },
-            body: JSON.stringify({
-              saveConfig: 'favicon',
-              domain: domain,
-              icon: iconUrl
-            })
-          });
+      } catch { /* 继续试公开源 */ }
+
+      // 2) 公开源，按命中率排序（实测 51/74 → 71/74 → 更宽）
+      const sources = [
+        `https://www.faviconextractor.com/favicon/${domain}?larger=true`,
+        `https://faviconsnap.com/api/favicon?url=${domain}`,
+        `https://www.google.com/s2/favicons?domain=${domain}&sz=64`,
+      ];
+      for (const src of sources) {
+        if (await probeIcon(src)) {
+          setIcon(src);
+          cacheCustomIcon(url, src); // 顺手存 KV，下次秒开
+          return;
         }
-      } catch (error) {
-        console.log("Failed to cache icon", error);
       }
-    } catch (e) {
-      console.error("Failed to fetch icon", e);
-      alert("无法获取图标，请检查URL是否正确");
+      setIconHint('三个源都没抓到，建议改用「内置图标」或「首字母」');
+    } catch {
+      setIconHint('URL 看起来不合法，检查一下链接');
     } finally {
       setIsFetchingIcon(false);
+    }
+  };
+
+  /** 本地上传一张图当图标（内网服务没有 favicon 时的兜底） */
+  const handleIconUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) { alert('请选择图片文件'); e.target.value = ''; return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const raw = String(reader.result || '');
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const size = 64;
+          const canvas = document.createElement('canvas');
+          canvas.width = size; canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) throw new Error('no ctx');
+          const scale = Math.max(size / img.width, size / img.height);
+          const w = img.width * scale, h = img.height * scale;
+          ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
+          setIcon(canvas.toDataURL('image/png'));
+          setIconHint('');
+        } catch {
+          setIcon(raw);
+        }
+      };
+      img.onerror = () => setIcon(raw);
+      img.src = raw;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  /** 选内置图标后写回 lucide:Name#color */
+  const handlePickIcon = (name: string) => {
+    setIcon(buildLucideIcon(name, iconColor));
+    setShowIconPicker(false);
+    setIconHint('');
+  };
+
+  const handleColorChange = (color: string) => {
+    setIconColor(color);
+    if (isLucideIcon(icon)) {
+      const { name } = parseLucideIcon(icon as string);
+      setIcon(buildLucideIcon(name, color));
     }
   };
 
@@ -345,45 +385,81 @@ const LinkModal: React.FC<LinkModalProps> = ({ isOpen, onClose, onSave, onDelete
           </div>
 
           <div>
-            <label className="block text-sm font-medium mb-1 dark:text-slate-300">图标 URL</label>
-            <div className="flex gap-2">
-              {icon && (
-                <div className="w-10 h-10 rounded-xl border border-slate-300 dark:border-slate-600 overflow-hidden flex-shrink-0 bg-white dark:bg-slate-700">
-                  <img
-                    key={icon}
-                    src={icon}
-                    alt="图标预览"
-                    className="w-full h-full object-cover rounded-xl"
-                    onLoad={(e) => {
-                      e.currentTarget.style.display = 'block';
-                    }}
-                    onError={(e) => {
-                      e.currentTarget.style.display = 'none';
-                    }}
-                  />
-                </div>
-              )}
+            <label className="block text-sm font-medium mb-1 dark:text-slate-300">图标</label>
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 flex items-center justify-center shrink-0">
+                <LinkIcon icon={icon} title={title} size={28} />
+              </div>
+              <div className="flex flex-wrap gap-2 flex-1">
+                <button
+                  type="button"
+                  onClick={handleFetchIcon}
+                  disabled={!url || isFetchingIcon}
+                  className="px-3 py-1.5 text-xs rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:bg-gray-400 flex items-center gap-1 transition-colors"
+                >
+                  {isFetchingIcon ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                  自动抓取
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowIconPicker(true)}
+                  className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 flex items-center gap-1 transition-colors"
+                >
+                  <Palette className="w-3.5 h-3.5" />
+                  内置图标
+                </button>
+                <label className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 flex items-center gap-1 transition-colors cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  上传图片
+                  <input type="file" accept="image/*" className="hidden" onChange={handleIconUpload} />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => { setIcon(''); setIconHint(''); }}
+                  className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-600 text-slate-500 dark:text-slate-400 hover:border-red-400 hover:text-red-500 flex items-center gap-1 transition-colors"
+                  title="不设图标，用标题首字母 + 自动配色"
+                >
+                  <Type className="w-3.5 h-3.5" />
+                  首字母
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowIconUrl(v => !v)}
+                  className="px-2 py-1.5 text-xs text-slate-400 hover:text-blue-600 transition-colors"
+                >
+                  {showIconUrl ? '收起自定义' : '自定义'}
+                </button>
+              </div>
+            </div>
+
+            {showIconUrl && (
               <input
                 type="url"
-                value={icon}
+                value={icon && !isLucideIcon(icon) ? icon : ''}
                 onChange={(e) => setIcon(e.target.value)}
-                className="flex-1 p-2 rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
-                placeholder="https://example.com/icon.png"
+                className="mt-2 w-full p-2 rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all text-sm"
+                placeholder="图标图片地址，例如 https://example.com/icon.png"
               />
-              <button
-                type="button"
-                onClick={handleFetchIcon}
-                disabled={!url || isFetchingIcon}
-                className="px-3 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-400 flex items-center gap-1 transition-colors"
-              >
-                {isFetchingIcon ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Wand2 className="w-4 h-4" />
-                )}
-                获取图标
-              </button>
-            </div>
+            )}
+
+            {isLucideIcon(icon) && (
+              <div className="mt-2 flex items-center gap-1.5">
+                <span className="text-xs text-slate-500">颜色</span>
+                {ICON_COLORS.map(c => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => handleColorChange(c)}
+                    className={`w-5 h-5 rounded-full border-2 transition-transform hover:scale-110 ${iconColor === c ? 'border-slate-700 dark:border-white' : 'border-transparent'}`}
+                    style={{ backgroundColor: c }}
+                    title={c}
+                  />
+                ))}
+              </div>
+            )}
+
+            {iconHint && <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">{iconHint}</p>}
+
             <div className="flex items-center gap-2 mt-2">
               <input
                 type="checkbox"
@@ -392,8 +468,8 @@ const LinkModal: React.FC<LinkModalProps> = ({ isOpen, onClose, onSave, onDelete
                 onChange={(e) => setAutoFetchIcon(e.target.checked)}
                 className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-slate-300 rounded dark:border-slate-600 dark:bg-slate-700"
               />
-              <label htmlFor="autoFetchIcon" className="text-sm text-slate-700 dark:text-slate-300">
-                自动获取URL链接的图标
+              <label htmlFor="autoFetchIcon" className="text-xs text-slate-500 dark:text-slate-400">
+                粘贴链接后自动抓图标
               </label>
             </div>
           </div>
@@ -450,6 +526,21 @@ const LinkModal: React.FC<LinkModalProps> = ({ isOpen, onClose, onSave, onDelete
           </div>
         </form>
       </div>
+
+      {showIconPicker && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={() => setShowIconPicker(false)} />
+          <div className="relative w-full max-w-3xl h-[80vh] bg-white dark:bg-slate-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-slate-700">
+              <h3 className="font-semibold text-slate-800 dark:text-slate-100">选择内置图标</h3>
+              <button onClick={() => setShowIconPicker(false)} className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-700">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <IconSelector onSelectIcon={handlePickIcon} />
+          </div>
+        </div>
+      )}
     </div>
   );
 };
