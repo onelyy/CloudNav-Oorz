@@ -536,7 +536,16 @@ function App() {
           if (response.ok) {
             const data = await response.json();
             if (data.cached && data.icon) {
-              return { domain, icon: await shrinkDataUrlIcon(data.icon) };
+              const compactIcon = await shrinkDataUrlIcon(data.icon);
+              if (compactIcon !== data.icon && authToken) {
+                // KV 里存的是超大版本，顺手用压缩后的覆盖，下次就不用再下 1.7MB
+                fetch('/api/storage', {
+                  method: 'POST',
+                  headers: buildAuthHeaders(authToken, { 'Content-Type': 'application/json' }),
+                  body: JSON.stringify({ saveConfig: 'favicon', domain, icon: compactIcon }),
+                }).catch(() => {});
+              }
+              return { domain, icon: compactIcon };
             }
           }
         } catch (error) {
