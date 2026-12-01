@@ -39,6 +39,7 @@ const SettingsModal = lazy(() => import('./components/SettingsModal'));
 import SearchConfigModal from './components/SearchConfigModal';
 import ContextMenu from './components/ContextMenu';
 import QRCodeModal from './components/QRCodeModal';
+import { shrinkDataUrlIcon } from './utils/image';
 
 // --- 配置项 ---
 // 项目核心仓库地址
@@ -319,15 +320,33 @@ function App() {
     }
   };
 
+  /** 图标兜口：data URL 超过 64KB 的一律缩到 64px（历史脏数据靠这里自愈） */
+  const compactLinkIcons = async (items: LinkItem[]) => {
+    let changed = false;
+    const links = await Promise.all(items.map(async (item) => {
+      if (item.icon && item.icon.startsWith('data:') && item.icon.length > 65536) {
+        const icon = await shrinkDataUrlIcon(item.icon);
+        if (icon !== item.icon) {
+          changed = true;
+          return { ...item, icon };
+        }
+      }
+      return item;
+    }));
+    return { links, changed };
+  };
+
   const syncToCloud = async (newLinks: LinkItem[], newCategories: Category[], token: string) => {
     setSyncStatus('saving');
     try {
+        // 发出前再兜一遍，避免旧的超大 base64 图标把整包 app_data 顶到 MB 级
+        const { links: compactLinks } = await compactLinkIcons(newLinks);
         const response = await fetch('/api/storage', {
             method: 'POST',
             headers: buildAuthHeaders(token, {
                 'Content-Type': 'application/json',
             }),
-            body: JSON.stringify({ links: newLinks, categories: newCategories })
+            body: JSON.stringify({ links: compactLinks, categories: newCategories })
         });
 
         if (response.status === 401) {
@@ -497,7 +516,9 @@ function App() {
             const urlObj = new URL(domain);
             domain = urlObj.hostname;
             // 手动选了内置图标（lucide:Name#color）就别再自动抓 favicon 覆盖它
-            if (!link.icon || (!link.icon.startsWith('data:') && !link.icon.startsWith('lucide:'))) {
+            // 超大 base64 图标（历史脏数据）也重新抓一次，换成压缩后的版本
+            const hasBigDataIcon = !!link.icon && link.icon.startsWith('data:') && link.icon.length > 65536;
+            if (!link.icon || hasBigDataIcon || (!link.icon.startsWith('data:') && !link.icon.startsWith('lucide:'))) {
               domainsToFetch.add(domain);
             }
           }
@@ -515,7 +536,7 @@ function App() {
           if (response.ok) {
             const data = await response.json();
             if (data.cached && data.icon) {
-              return { domain, icon: data.icon };
+              return { domain, icon: await shrinkDataUrlIcon(data.icon) };
             }
           }
         } catch (error) {
@@ -678,12 +699,19 @@ function App() {
             if (res.ok) {
                 const data = await res.json();
                 if (data.links && data.links.length > 0) {
-                    setLinks(data.links);
-                    setCategories(data.categories || DEFAULT_CATEGORIES);
-                    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(data));
-                    
+                    const { links: compactLinks, changed: iconsCompacted } = await compactLinkIcons(data.links);
+                    const cachedCategories = data.categories || DEFAULT_CATEGORIES;
+                    setLinks(compactLinks);
+                    setCategories(cachedCategories);
+                    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify({ ...data, links: compactLinks }));
+
                     // 加载链接图标缓存
-                    loadLinkIcons(data.links, data.categories || DEFAULT_CATEGORIES);
+                    loadLinkIcons(compactLinks, cachedCategories);
+                    // 发现超大 base64 图标：登录状态下顺手把压缩后的数据写回云端，下次访问就轻了
+                    if (iconsCompacted) {
+                        const repairToken = authToken || savedToken;
+                        if (repairToken) syncToCloud(compactLinks, cachedCategories, repairToken);
+                    }
                     hasCloudData = true;
                 }
             } else if (res.status === 401) {
@@ -1080,12 +1108,15 @@ function App() {
                     const data = await res.json();
                     // 如果服务器有数据，使用服务器数据
                     if (data.links && data.links.length > 0) {
-                        setLinks(data.links);
-                        setCategories(data.categories || DEFAULT_CATEGORIES);
-                        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(data));
+                        const { links: compactLinks, changed: iconsCompacted } = await compactLinkIcons(data.links);
+                        const cachedCategories = data.categories || DEFAULT_CATEGORIES;
+                        setLinks(compactLinks);
+                        setCategories(cachedCategories);
+                        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify({ ...data, links: compactLinks }));
                         
                         // 加载链接图标缓存
-                        loadLinkIcons(data.links, data.categories || DEFAULT_CATEGORIES);
+                        loadLinkIcons(compactLinks, cachedCategories);
+                        if (iconsCompacted) syncToCloud(compactLinks, cachedCategories, password);
                     } else {
                         // 如果服务器没有数据，使用本地数据
                         localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify({ links, categories }));

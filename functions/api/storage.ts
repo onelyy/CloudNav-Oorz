@@ -116,6 +116,10 @@ const toBase64 = (buffer: ArrayBuffer) => {
   return btoa(binary);
 };
 
+// 图标体积上限：单张原图超过 200KB 就不要（base64 后会膨胀 33%，
+// faviconextractor 的 larger=true 会返回 1254px 的大图，曾经把整包 app_data 顶到 2.3MB）
+const MAX_ICON_BYTES = 200 * 1024;
+
 const fetchAndEncodeImage = async (imageUrl: string) => {
   try {
     const response = await fetch(imageUrl, {
@@ -125,7 +129,7 @@ const fetchAndEncodeImage = async (imageUrl: string) => {
     if (!response.ok) return null;
 
     const arrayBuffer = await response.arrayBuffer();
-    if (!arrayBuffer.byteLength) return null;
+    if (!arrayBuffer.byteLength || arrayBuffer.byteLength > MAX_ICON_BYTES) return null;
 
     const contentType = response.headers.get('content-type') || 'image/png';
     return `data:${contentType};base64,${toBase64(arrayBuffer)}`;
@@ -376,6 +380,14 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
       if (!finalIcon) {
         return new Response(JSON.stringify({ error: 'Failed to fetch favicon' }), {
           status: 502,
+          headers: { 'Content-Type': 'application/json', ...corsHeaders },
+        });
+      }
+
+      // 客户端已经把图标压到 64px（<20KB）。还塞进来这么大的，说明是老页面，直接拒绝，别再进 KV
+      if (finalIcon.length > 400 * 1024) {
+        return new Response(JSON.stringify({ error: 'Icon too large' }), {
+          status: 413,
           headers: { 'Content-Type': 'application/json', ...corsHeaders },
         });
       }

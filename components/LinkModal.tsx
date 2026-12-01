@@ -4,6 +4,7 @@ import { LinkItem, Category, AIConfig } from '../types';
 import { generateLinkDescription, suggestCategory } from '../services/geminiService';
 import LinkIcon, { buildLucideIcon, isLucideIcon, parseLucideIcon, ICON_COLORS } from './LinkIcon';
 import IconSelector from './IconSelector';
+import { shrinkDataUrlIcon } from '../utils/image';
 
 interface LinkModalProps {
   isOpen: boolean;
@@ -92,6 +93,8 @@ const LinkModal: React.FC<LinkModalProps> = ({ isOpen, onClose, onSave, onDelete
 
   // 缓存自定义图标到KV空间
   const cacheCustomIcon = async (url: string, iconUrl: string) => {
+    // 所有落库图标先过一道压缩：data URL 超过 16KB 就缩到 64px
+    const compactIcon = await shrinkDataUrlIcon(iconUrl);
     try {
       let domain = url;
       if (domain.startsWith('http://') || domain.startsWith('https://')) {
@@ -113,20 +116,22 @@ const LinkModal: React.FC<LinkModalProps> = ({ isOpen, onClose, onSave, onDelete
           body: JSON.stringify({
             saveConfig: 'favicon',
             domain: domain,
-            icon: iconUrl
+            icon: compactIcon
           })
         });
 
         if (response.ok) {
           const data = await response.json();
-          return data.icon || iconUrl;
+          // 服务端编码回来的图可能也偏大，压一次再落进链接数据
+          if (data.icon) return await shrinkDataUrlIcon(data.icon);
+          return compactIcon;
         }
       }
     } catch (error) {
       console.log("Failed to cache custom icon", error);
     }
 
-    return iconUrl;
+    return compactIcon;
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -229,7 +234,7 @@ const LinkModal: React.FC<LinkModalProps> = ({ isOpen, onClose, onSave, onDelete
         const r = await fetch(`/api/storage?getConfig=favicon&domain=${encodeURIComponent(domain)}&fetch=true`);
         if (r.ok) {
           const d = await r.json();
-          if (d.cached && d.icon) { setIcon(d.icon); return; }
+          if (d.cached && d.icon) { setIcon(await shrinkDataUrlIcon(d.icon)); return; }
         }
       } catch { /* 继续试公开源 */ }
 
